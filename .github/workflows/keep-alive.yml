@@ -1,0 +1,44 @@
+# Keep-alive para Supabase (plan gratuito): evita la pausa por inactividad.
+# Funciona sin configurar nada (usa las credenciales públicas del proyecto).
+# Opcional: secretos SUPABASE_URL / SUPABASE_ANON_KEY en Settings → Secrets and variables → Actions para cambiarlas.
+name: Supabase keep-alive
+
+on:
+  schedule:
+    # Dos veces al día (minuto 17 para evitar la congestión del minuto 0). Hora UTC.
+    - cron: '17 3,15 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Registrar latido en system_heartbeat
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://ohnpbqvrejnqbpjntpyu.supabase.co' }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'sb_publishable_UE8N2AQrzB0203xlvdelJw_Qw1FYkbj' }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::Faltan los secretos SUPABASE_URL y/o SUPABASE_ANON_KEY"
+            exit 1
+          fi
+          # Claves nuevas (sb_publishable_…) solo en "apikey"; las anon antiguas (JWT) también en Authorization
+          AUTH_ARGS=()
+          case "$SUPABASE_ANON_KEY" in eyJ*) AUTH_ARGS=(-H "Authorization: Bearer ${SUPABASE_ANON_KEY}");; esac
+          for intento in 1 2 3; do
+            codigo=$(curl -sS -o respuesta.json -w "%{http_code}" --max-time 30 \
+              -X POST "${SUPABASE_URL%/}/rest/v1/rpc/ping_heartbeat" \
+              -H "apikey: ${SUPABASE_ANON_KEY}" \
+              "${AUTH_ARGS[@]}" \
+              -H "Content-Type: application/json" \
+              -d '{"p_source":"github-actions"}' || echo "000")
+            echo "Intento $intento → HTTP $codigo"; cat respuesta.json 2>/dev/null; echo
+            if [ "$codigo" -ge 200 ] && [ "$codigo" -lt 300 ]; then exit 0; fi
+            sleep $((intento * 15))
+          done
+          echo "::error::Supabase no respondió correctamente. Si el proyecto está pausado, restáuralo desde el panel de Supabase."
+          exit 1
