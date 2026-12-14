@@ -1,0 +1,2 @@
+/api/health   /.netlify/functions/health   200
+/*            /index.html                  200
