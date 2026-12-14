@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { IconType } from 'react-icons';
 import {
   FiBarChart2,
@@ -6,11 +6,12 @@ import {
   FiFileText,
   FiHome,
   FiLogOut,
-  FiMoreHorizontal,
+  FiMenu,
   FiPackage,
   FiSettings,
   FiShoppingCart,
   FiUsers,
+  FiX,
 } from 'react-icons/fi';
 import { useAuth, useEmpresa } from '../context/AuthContext';
 import { useConexion } from '../context/ConnectionContext';
@@ -18,7 +19,6 @@ import { useDatos } from '../context/DataContext';
 import { Enlace, useUbicacion } from '../lib/router';
 import { ETIQUETA_ROL, type Rol } from '../lib/types';
 import { ConnectionBanner } from './ConnectionBanner';
-import { Modal } from './Modal';
 import { cx } from './ui';
 
 interface ItemNav {
@@ -60,11 +60,27 @@ export function Layout({ children }: { children: ReactNode }) {
   const { salir } = useAuth();
   const { cajaAbierta } = useDatos();
   const { ruta } = useUbicacion();
-  const [masAbierto, setMasAbierto] = useState(false);
+  const [menuAbierto, setMenuAbierto] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const visibles = NAVEGACION.filter((n) => n.roles.includes(perfil.rol));
-  const principales = visibles.slice(0, 4);
-  const resto = visibles.slice(4);
+  const actual = visibles.find((n) => activo(ruta, n.a));
+
+  // Cerrar el menú al cambiar de página, al tocar fuera o con Escape
+  useEffect(() => setMenuAbierto(false), [ruta]);
+  useEffect(() => {
+    if (!menuAbierto) return;
+    const fuera = (e: PointerEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuAbierto(false);
+    };
+    const tecla = (e: KeyboardEvent) => e.key === 'Escape' && setMenuAbierto(false);
+    document.addEventListener('pointerdown', fuera);
+    window.addEventListener('keydown', tecla);
+    return () => {
+      document.removeEventListener('pointerdown', fuera);
+      window.removeEventListener('keydown', tecla);
+    };
+  }, [menuAbierto]);
 
   const Logo = (
     <div className="flex min-w-0 items-center gap-2">
@@ -123,74 +139,69 @@ export function Layout({ children }: { children: ReactNode }) {
       </aside>
 
       <div className="flex min-w-0 flex-1 flex-col">
-        {/* Encabezado móvil */}
-        <header className="pt-safe sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur md:hidden">
-          <div className="flex h-14 items-center justify-between gap-3 px-4">{Logo}</div>
+        {/* Encabezado móvil con menú desplegable */}
+        <header ref={menuRef} className="pt-safe sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur md:hidden">
+          <div className="flex h-14 items-center justify-between gap-3 px-3">
+            <div className="min-w-0 flex-1">{Logo}</div>
+            <button
+              onClick={() => setMenuAbierto((v) => !v)}
+              aria-expanded={menuAbierto}
+              aria-label={menuAbierto ? 'Cerrar menú' : 'Abrir menú'}
+              className={cx(
+                'flex h-10 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-medium ring-1 transition',
+                menuAbierto ? 'bg-brand-600 text-white ring-brand-600' : 'bg-white text-slate-700 ring-slate-300',
+              )}
+            >
+              {menuAbierto ? <FiX className="text-lg" /> : <FiMenu className="text-lg" />}
+              <span className="max-w-[6.5rem] truncate">{actual?.etiqueta ?? 'Menú'}</span>
+            </button>
+          </div>
+          {menuAbierto && (
+            <nav className="animar-aparecer absolute inset-x-0 top-full max-h-[calc(100dvh-4rem)] overflow-y-auto border-b border-slate-200 bg-white px-3 pb-3 pt-2 shadow-xl">
+              <ul className="space-y-1">
+                {visibles.map((n) => (
+                  <li key={n.a}>
+                    <Enlace
+                      a={n.a}
+                      onClick={() => setMenuAbierto(false)}
+                      className={cx(
+                        'flex items-center gap-3 rounded-xl px-3 py-3 text-base font-medium',
+                        activo(ruta, n.a) ? 'bg-brand-50 text-brand-700' : 'text-slate-700 active:bg-slate-100',
+                      )}
+                    >
+                      <n.icono className="text-xl" />
+                      <span className="flex-1">{n.etiqueta}</span>
+                      {n.a === '/caja' && (
+                        <span className={cx('text-xs font-normal', cajaAbierta ? 'text-emerald-600' : 'text-slate-400')}>
+                          {cajaAbierta ? '● Abierta' : 'Cerrada'}
+                        </span>
+                      )}
+                    </Enlace>
+                  </li>
+                ))}
+                <li className="border-t border-slate-100 pt-1">
+                  <button
+                    onClick={() => {
+                      setMenuAbierto(false);
+                      void salir();
+                    }}
+                    className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-base font-medium text-red-700 active:bg-red-50"
+                  >
+                    <FiLogOut className="text-xl" />
+                    Cerrar sesión
+                  </button>
+                </li>
+              </ul>
+            </nav>
+          )}
         </header>
         <div className="sticky top-14 z-20 md:top-0">
           <ConnectionBanner />
         </div>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-3 pb-28 pt-4 sm:px-5 md:pb-8 lg:px-8">{children}</main>
+        <main className="mx-auto w-full min-w-0 max-w-7xl flex-1 px-3 pb-8 pt-4 sm:px-5 lg:px-8">{children}</main>
       </div>
 
-      {/* Barra inferior (celular) */}
-      <nav className="pb-safe fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur md:hidden">
-        <div className="grid grid-cols-5">
-          {principales.map((n) => (
-            <Enlace
-              key={n.a}
-              a={n.a}
-              className={cx(
-                'flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium',
-                activo(ruta, n.a) ? 'text-brand-700' : 'text-slate-500',
-              )}
-            >
-              <n.icono className="text-xl" />
-              {n.etiqueta}
-            </Enlace>
-          ))}
-          <button
-            onClick={() => setMasAbierto(true)}
-            className={cx(
-              'flex flex-col items-center gap-0.5 py-2 text-[11px] font-medium',
-              resto.some((n) => activo(ruta, n.a)) ? 'text-brand-700' : 'text-slate-500',
-            )}
-          >
-            <FiMoreHorizontal className="text-xl" />
-            Más
-          </button>
-        </div>
-      </nav>
-
-      <Modal abierto={masAbierto} onCerrar={() => setMasAbierto(false)} titulo="Más opciones" tamano="sm">
-        <div className="grid grid-cols-3 gap-2">
-          {resto.map((n) => (
-            <Enlace
-              key={n.a}
-              a={n.a}
-              onClick={() => setMasAbierto(false)}
-              className={cx(
-                'flex flex-col items-center gap-2 rounded-xl p-4 text-sm font-medium ring-1',
-                activo(ruta, n.a) ? 'bg-brand-50 text-brand-700 ring-brand-200' : 'text-slate-700 ring-slate-200',
-              )}
-            >
-              <n.icono className="text-2xl" />
-              {n.etiqueta}
-            </Enlace>
-          ))}
-          <button
-            onClick={() => {
-              setMasAbierto(false);
-              void salir();
-            }}
-            className="flex flex-col items-center gap-2 rounded-xl p-4 text-sm font-medium text-red-700 ring-1 ring-red-200"
-          >
-            <FiLogOut className="text-2xl" />
-            Salir
-          </button>
-        </div>
-      </Modal>
     </div>
   );
 }
