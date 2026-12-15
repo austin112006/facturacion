@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { FiAlertTriangle, FiDownload, FiEdit2, FiList, FiPackage, FiPlus, FiRepeat, FiTool } from 'react-icons/fi';
+import { FiAlertTriangle, FiDownload, FiEdit2, FiList, FiPackage, FiPlus, FiRepeat, FiTool, FiUpload } from 'react-icons/fi';
+import { ModalImportarItems } from '../components/inventario/ImportarItems';
 import { Kardex } from '../components/inventario/Kardex';
 import { ModalItem } from '../components/inventario/ItemForm';
 import { ModalMovimiento } from '../components/inventario/MovimientoForm';
@@ -35,6 +36,7 @@ export function Inventario() {
   const [nuevo, setNuevo] = useState(false);
   const [moviendo, setMoviendo] = useState<Item | null>(null);
   const [kardexItem, setKardexItem] = useState<string | undefined>(undefined);
+  const [importar, setImportar] = useState(false);
 
   const filtrados = useMemo(() => {
     const s = normalizar(q.trim());
@@ -104,9 +106,14 @@ export function Inventario() {
               ]}
             />
             {puedeEditar && vista === 'items' && (
-              <Boton icono={<FiPlus />} onClick={() => setNuevo(true)}>
-                Nuevo
-              </Boton>
+              <>
+                <Boton variante="secundario" icono={<FiUpload />} onClick={() => setImportar(true)}>
+                  Importar
+                </Boton>
+                <Boton icono={<FiPlus />} onClick={() => setNuevo(true)}>
+                  Nuevo
+                </Boton>
+              </>
             )}
           </>
         }
@@ -151,7 +158,14 @@ export function Inventario() {
               icono={<FiPackage />}
               titulo={items.length ? 'Sin resultados' : 'Aún no hay artículos'}
               texto={items.length ? 'Ajusta la búsqueda o los filtros.' : 'Crea tu primer producto o servicio.'}
-              accion={puedeEditar && !items.length ? <Boton icono={<FiPlus />} onClick={() => setNuevo(true)}>Nuevo artículo</Boton> : undefined}
+              accion={
+                puedeEditar && !items.length ? (
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <Boton icono={<FiPlus />} onClick={() => setNuevo(true)}>Nuevo artículo</Boton>
+                    <Boton variante="secundario" icono={<FiUpload />} onClick={() => setImportar(true)}>Importar desde Excel</Boton>
+                  </div>
+                ) : undefined
+              }
             />
           ) : (
             <>
@@ -283,6 +297,7 @@ export function Inventario() {
 
       <ModalItem abierto={nuevo || !!editando} item={editando} onCerrar={() => { setNuevo(false); setEditando(null); }} />
       <ModalMovimiento item={moviendo} onCerrar={() => setMoviendo(null)} />
+      <ModalImportarItems abierto={importar} onCerrar={() => setImportar(false)} />
     </div>
   );
 }
