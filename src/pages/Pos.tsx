@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FiAlertTriangle,
+  FiCamera,
+  FiCheckCircle,
   FiChevronDown,
   FiChevronUp,
   FiMinus,
@@ -12,6 +14,8 @@ import {
   FiUnlock,
   FiUser,
   FiX,
+  FiZap,
+  FiZapOff,
 } from 'react-icons/fi';
 import { ModalAbrirCaja } from '../components/AbrirCaja';
 import { Modal, Confirmar } from '../components/Modal';
@@ -80,6 +84,14 @@ export function Pos() {
   const [exito, setExito] = useState<FacturaCompleta | null>(null);
   const [abrirCaja, setAbrirCaja] = useState(false);
   const [confirmVaciar, setConfirmVaciar] = useState(false);
+  const [escaneando, setEscaneando] = useState(false);
+  const mostrarCamara = useMemo(() => {
+    try {
+      return escanerDisponible() || window.matchMedia('(pointer: coarse)').matches;
+    } catch {
+      return false;
+    }
+  }, []);
   const enviandoRef = useRef(false);
   const buscadorRef = useRef<HTMLInputElement>(null);
 
@@ -182,6 +194,20 @@ export function Pos() {
       return;
     }
     toast.info(resultados.length ? 'Varios resultados: elige uno de la lista.' : 'No se encontró ningún artículo con ese código.');
+  };
+
+  /** Código leído con la cámara: busca por código de barras o SKU y lo agrega al carrito. */
+  const agregarPorCodigo = (codigo: string): RespuestaEscaneo => {
+    const c = codigo.trim().toLowerCase();
+    const item = items.find((i) => i.codigo_barras?.toLowerCase() === c || i.codigo_sku?.toLowerCase() === c);
+    if (!item) return { ok: false, texto: `No hay ningún artículo con el código ${codigo}.` };
+    if (!item.activo) return { ok: false, texto: `"${item.nombre}" está inactivo.` };
+    const yaEn = cantidadEnCarrito.get(item.id) ?? 0;
+    if (item.tipo === 'producto' && item.controla_stock && yaEn + 1 > num(item.stock_actual)) {
+      return { ok: false, texto: `Sin stock suficiente de "${item.nombre}" (disponible ${qty(item.stock_actual)}).` };
+    }
+    agregar(item);
+    return { ok: true, texto: `${item.nombre} agregado · ${qty(yaEn + 1)} en el carrito` };
   };
 
   const setLinea = (idx: number, cambios: Partial<LineaGuardada>) =>
@@ -439,14 +465,28 @@ export function Pos() {
       {/* Catálogo */}
       <div className="flex min-h-0 flex-col">
         <div className="sticky top-14 z-10 -mx-3 space-y-2 bg-slate-50/95 px-3 pb-3 pt-1 backdrop-blur sm:-mx-5 sm:px-5 md:top-0 lg:static lg:mx-0 lg:bg-transparent lg:px-0">
-          <Buscador
-            inputRef={buscadorRef}
-            valor={q}
-            onCambio={setQ}
-            onEnter={alEnter}
-            autoFocus={typeof window !== 'undefined' && window.innerWidth >= 1024}
-            placeholder="Buscar por nombre, SKU o escanear código de barras…"
-          />
+          <div className="flex gap-2">
+            <Buscador
+              className="min-w-0 flex-1"
+              inputRef={buscadorRef}
+              valor={q}
+              onCambio={setQ}
+              onEnter={alEnter}
+              autoFocus={typeof window !== 'undefined' && window.innerWidth >= 1024}
+              placeholder="Buscar por nombre, SKU o escanear código de barras…"
+            />
+            {mostrarCamara && (
+              <button
+                type="button"
+                onClick={() => setEscaneando(true)}
+                aria-label="Escanear con la cámara"
+                title="Escanear con la cámara"
+                className="flex h-11 w-12 shrink-0 items-center justify-center rounded-xl bg-brand-600 text-xl text-white shadow-sm active:bg-brand-800"
+              >
+                <FiCamera />
+              </button>
+            )}
+          </div>
           <Pestanas
             valor={tipo}
             onCambio={setTipo}
@@ -557,6 +597,7 @@ export function Pos() {
         }}
       />
       <ModalAbrirCaja abierto={abrirCaja} onCerrar={() => setAbrirCaja(false)} />
+      <EscanerCodigo abierto={escaneando} onCerrar={() => setEscaneando(false)} onCodigo={agregarPorCodigo} titulo="Escanear productos" />
       <Confirmar
         abierto={confirmVaciar}
         titulo="Vaciar carrito"
@@ -616,5 +657,247 @@ function AjustesVenta({
         </div>
       )}
     </div>
+  );
+}
+
+// ============================================================================
+// Escáner de códigos de barras con la cámara (Chrome en Android, BarcodeDetector)
+// ============================================================================
+// Tipos mínimos de la API BarcodeDetector (no incluida en las definiciones de TypeScript)
+interface CodigoDetectado {
+  rawValue: string;
+  format: string;
+}
+interface DetectorCodigos {
+  detect(fuente: HTMLVideoElement): Promise<CodigoDetectado[]>;
+}
+interface ConstructorDetector {
+  new (opciones?: { formats: string[] }): DetectorCodigos;
+  getSupportedFormats?: () => Promise<string[]>;
+}
+
+const FORMATOS = ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'code_93', 'itf', 'codabar', 'qr_code'];
+
+function constructorDetector(): ConstructorDetector | null {
+  const w = window as unknown as { BarcodeDetector?: ConstructorDetector };
+  return w.BarcodeDetector ?? null;
+}
+
+/** true si este navegador puede escanear con la cámara. */
+function escanerDisponible(): boolean {
+  return typeof window !== 'undefined' && !!constructorDetector() && !!navigator.mediaDevices?.getUserMedia;
+}
+
+interface RespuestaEscaneo {
+  ok: boolean;
+  texto: string;
+}
+
+let audioCtx: AudioContext | null = null;
+function pitido(ok: boolean) {
+  try {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    audioCtx ??= new Ctx();
+    const osc = audioCtx.createOscillator();
+    const gan = audioCtx.createGain();
+    osc.frequency.value = ok ? 1250 : 300;
+    gan.gain.value = 0.08;
+    osc.connect(gan).connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + (ok ? 0.09 : 0.25));
+  } catch {
+    /* sin audio */
+  }
+}
+
+function EscanerCodigo({
+  abierto,
+  onCerrar,
+  onCodigo,
+  modo = 'continuo',
+  titulo = 'Escanear código de barras',
+}: {
+  abierto: boolean;
+  onCerrar: () => void;
+  /** Devuelve el resultado a mostrar (ej. "Martillo agregado"). */
+  onCodigo: (codigo: string) => RespuestaEscaneo | void;
+  modo?: 'continuo' | 'unico';
+  titulo?: string;
+}) {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const onCodigoRef = useRef(onCodigo);
+  onCodigoRef.current = onCodigo;
+  const ultimo = useRef<{ codigo: string; t: number }>({ codigo: '', t: 0 });
+
+  const [error, setError] = useState<string | null>(null);
+  const [iniciando, setIniciando] = useState(true);
+  const [linterna, setLinterna] = useState<boolean | null>(null); // null = no disponible
+  const [aviso, setAviso] = useState<RespuestaEscaneo | null>(null);
+  const [conteo, setConteo] = useState(0);
+
+  useEffect(() => {
+    if (!abierto) return;
+    let activo = true;
+    let temporizador: ReturnType<typeof setTimeout> | null = null;
+    setError(null);
+    setAviso(null);
+    setConteo(0);
+    setIniciando(true);
+    setLinterna(null);
+    ultimo.current = { codigo: '', t: 0 };
+
+    const Detector = constructorDetector();
+    if (!Detector || !navigator.mediaDevices?.getUserMedia) {
+      setError('Este navegador no tiene lector de códigos integrado. Usa Google Chrome en un teléfono Android.');
+      setIniciando(false);
+      return;
+    }
+
+    void (async () => {
+      try {
+        let formatos = FORMATOS;
+        if (Detector.getSupportedFormats) {
+          const soportados = await Detector.getSupportedFormats();
+          formatos = FORMATOS.filter((f) => soportados.includes(f));
+          if (!formatos.length) throw new Error('El lector del teléfono no soporta códigos de barras de productos.');
+        }
+        const detector = new Detector({ formats: formatos });
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+        if (!activo) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        const video = videoRef.current;
+        if (!video) return;
+        video.srcObject = stream;
+        await video.play();
+        setIniciando(false);
+
+        const pista = stream.getVideoTracks()[0];
+        const capacidades = (pista.getCapabilities?.() ?? {}) as { torch?: boolean };
+        if (capacidades.torch) setLinterna(false);
+
+        const ciclo = async () => {
+          if (!activo) return;
+          try {
+            if (video.readyState >= 2) {
+              const codigos = await detector.detect(video);
+              const valor = codigos[0]?.rawValue?.trim();
+              const ahora = Date.now();
+              // Ignora el mismo código durante 1,5 s para no agregarlo dos veces sin querer
+              if (valor && (valor !== ultimo.current.codigo || ahora - ultimo.current.t > 1500)) {
+                ultimo.current = { codigo: valor, t: ahora };
+                const r = onCodigoRef.current(valor) ?? { ok: true, texto: `Código leído: ${valor}` };
+                navigator.vibrate?.(r.ok ? 80 : [60, 60, 60]);
+                pitido(r.ok);
+                setAviso(r);
+                if (r.ok) setConteo((c) => c + 1);
+                if (modo === 'unico' && r.ok) return; // el formulario cierra el escáner
+              }
+            }
+          } catch {
+            /* fotograma no legible: seguir intentando */
+          }
+          temporizador = setTimeout(() => void ciclo(), 120);
+        };
+        void ciclo();
+      } catch (e) {
+        const nombre = (e as { name?: string })?.name;
+        setError(
+          nombre === 'NotAllowedError'
+            ? 'No se dio permiso para usar la cámara. Toca el candado junto a la dirección del sitio → Permisos → Cámara → Permitir, y vuelve a intentarlo.'
+            : nombre === 'NotFoundError' || nombre === 'OverconstrainedError'
+              ? 'No se encontró una cámara en este dispositivo.'
+              : nombre === 'NotReadableError' || nombre === 'AbortError'
+                ? 'La cámara está siendo usada por otra aplicación. Ciérrala e inténtalo de nuevo.'
+                : nombre === 'NotSupportedError' || nombre === 'SecurityError'
+                  ? 'El navegador no permite usar la cámara aquí. Abre el sistema desde su dirección https (tu sitio de Netlify) en Google Chrome.'
+                  : `No se pudo iniciar la cámara${e instanceof Error && e.message ? ` (${e.message})` : ''}. Cierra y vuelve a intentarlo.`,
+        );
+        setIniciando(false);
+      }
+    })();
+
+    return () => {
+      activo = false;
+      if (temporizador) clearTimeout(temporizador);
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    };
+  }, [abierto, modo]);
+
+  const alternarLinterna = async () => {
+    const pista = streamRef.current?.getVideoTracks()[0];
+    if (!pista || linterna === null) return;
+    try {
+      await pista.applyConstraints({ advanced: [{ torch: !linterna } as MediaTrackConstraintSet] });
+      setLinterna(!linterna);
+    } catch {
+      setLinterna(null);
+    }
+  };
+
+  return (
+    <Modal
+      abierto={abierto}
+      onCerrar={onCerrar}
+      titulo={titulo}
+      tamano="md"
+      pie={
+        <Boton onClick={onCerrar} bloque>
+          {modo === 'continuo' && conteo > 0 ? `Listo (${conteo} escaneado${conteo === 1 ? '' : 's'})` : 'Cerrar'}
+        </Boton>
+      }
+    >
+      {error ? (
+        <div className="flex flex-col items-center gap-3 py-6 text-center">
+          <FiAlertTriangle className="text-4xl text-amber-500" />
+          <p className="text-sm text-slate-700">{error}</p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="relative overflow-hidden rounded-2xl bg-black" style={{ aspectRatio: '4 / 3' }}>
+            <video ref={videoRef} playsInline muted className="h-full w-full object-cover" aria-label="Vista de la cámara" />
+            {/* Guía de encuadre */}
+            <div className="pointer-events-none absolute inset-x-[10%] top-1/2 h-[38%] -translate-y-1/2 rounded-xl border-2 border-white/80 shadow-[0_0_0_9999px_rgba(0,0,0,0.35)]">
+              <div className="absolute inset-x-3 top-1/2 h-0.5 -translate-y-1/2 animate-pulse bg-red-500/80" />
+            </div>
+            {iniciando && (
+              <div className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-white">
+                <FiCamera className="animate-pulse" /> Iniciando cámara…
+              </div>
+            )}
+            {linterna !== null && (
+              <BotonIcono
+                etiqueta={linterna ? 'Apagar linterna' : 'Encender linterna'}
+                onClick={() => void alternarLinterna()}
+                className="absolute right-2 top-2 bg-black/50 text-white hover:bg-black/70"
+              >
+                {linterna ? <FiZapOff /> : <FiZap />}
+              </BotonIcono>
+            )}
+          </div>
+          <p className="text-center text-xs text-slate-500">Centra el código dentro del recuadro, a unos 10–20 cm de la cámara.</p>
+          {aviso && (
+            <div
+              role="status"
+              className={cx(
+                'flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium ring-1',
+                aviso.ok ? 'bg-emerald-50 text-emerald-800 ring-emerald-200' : 'bg-red-50 text-red-800 ring-red-200',
+              )}
+            >
+              {aviso.ok ? <FiCheckCircle className="shrink-0" /> : <FiAlertTriangle className="shrink-0" />}
+              <span>{aviso.texto}</span>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
   );
 }
